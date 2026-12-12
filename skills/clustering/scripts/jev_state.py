@@ -64,6 +64,8 @@ def load_fit(path):
     n, k = g["n"], g["k"]
     kex = jk.get("kex_full")
     se = jk.get("se")
+    if se is not None and se < 0:
+        raise InputError(f"{path}: negative jackknife standard error")
     rel_se = finite_or_none(100 * se / kex, 2) if kex and se is not None else None
     kex_global = kex or (mc["per_residue"][0].get("kex_global") if mc["per_residue"] else None)
     rows = [
@@ -408,6 +410,8 @@ def _selfcheck():
         assert set(s) == {full, g1, g2, "hypotheses_total_n_60", "derived"}
         assert s["hypotheses_total_n_60"]["K0_plus_individuals_global"]["chi2"] == 200.0
         assert "duplicate input" in raises(lambda: build_state([full], [[g1, g1]]))
+        negative = group(os.path.join(d, "negative.log"), ["R1", "R2"], 60, "global", -1)
+        assert "negative jackknife" in raises(lambda: build_state([negative]))
         ov = group(os.path.join(d, "ov", "fit.log"), ["R1", "R2"], 30)
         assert "more than one group" in raises(lambda: build_state([full], [ov, g1]))
         assert "missing ['R2']" in raises(lambda: build_state([full], [g1]))
