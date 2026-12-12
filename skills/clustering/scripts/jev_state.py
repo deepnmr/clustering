@@ -133,6 +133,8 @@ def check_partition(full, groups):
     """Group logs must partition the residues of the full fit and sum to its n."""
     seen = set()
     for g in groups:
+        if not g["residues_on"]:
+            raise InputError("group log contains no residues")
         for r in g["residues_on"]:
             if r in seen:
                 raise InputError(f"residue {r} appears in more than one group log")
@@ -420,6 +422,8 @@ def _selfcheck():
         ov = group(os.path.join(d, "ov", "fit.log"), ["R1", "R2"], 30)
         assert "more than one group" in raises(lambda: build_state([full], [ov, g1]))
         assert "missing ['R2']" in raises(lambda: build_state([full], [g1]))
+        empty = group(os.path.join(d, "empty.log"), [], 0)
+        assert "no residues" in raises(lambda: build_state([full], [g1, g2, empty]))
         n40 = group(os.path.join(d, "n40", "fit.log"), ["R2"], 40)
         assert "group n sum 70 != full n 60" in raises(lambda: build_state([full], [g1, n40]))
         bad = os.path.join(d, "bad", "fit.log")
