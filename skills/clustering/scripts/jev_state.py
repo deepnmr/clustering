@@ -60,6 +60,9 @@ def load_fit(path):
     if mc is None:
         raise InputError(f"{path}: no model_comparison block")
     jk = json_block("jackknife") or {}
+    labels = [r["label"] for r in mc["per_residue"]]
+    if len(set(labels)) != len(labels):
+        raise InputError(f"{path}: duplicate residue label")
     g = mc["global"]
     n, k = g["n"], g["k"]
     kex = jk.get("kex_full")
@@ -82,7 +85,7 @@ def load_fit(path):
     ]
     rows.sort(key=lambda r: math.inf if r["chi2_glob"] is None else -r["chi2_glob"])
     return {
-        "residues_on": [r["label"] for r in mc["per_residue"]],
+        "residues_on": labels,
         "global": {
             "chi2": finite_or_none(g["chi2"], 2),
             "k": k,
@@ -412,6 +415,8 @@ def _selfcheck():
         assert "duplicate input" in raises(lambda: build_state([full], [[g1, g1]]))
         negative = group(os.path.join(d, "negative.log"), ["R1", "R2"], 60, "global", -1)
         assert "negative jackknife" in raises(lambda: build_state([negative]))
+        duplicate = group(os.path.join(d, "duplicate.log"), ["R1", "R1"], 60)
+        assert "duplicate residue" in raises(lambda: build_state([duplicate]))
         ov = group(os.path.join(d, "ov", "fit.log"), ["R1", "R2"], 30)
         assert "more than one group" in raises(lambda: build_state([full], [ov, g1]))
         assert "missing ['R2']" in raises(lambda: build_state([full], [g1]))
