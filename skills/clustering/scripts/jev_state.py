@@ -60,10 +60,15 @@ def load_fit(path):
     if mc is None:
         raise InputError(f"{path}: no model_comparison block")
     jk = json_block("jackknife") or {}
+    labels = [r["label"] for r in mc["per_residue"]]
+    if len(set(labels)) != len(labels):
+        raise InputError(f"{path}: duplicate residue label")
     g = mc["global"]
     n, k = g["n"], g["k"]
     kex = jk.get("kex_full")
     se = jk.get("se")
+    if se is not None and se < 0:
+        raise InputError(f"{path}: negative jackknife standard error")
     rel_se = finite_or_none(100 * se / kex, 2) if kex and se is not None else None
     kex_global = kex or (mc["per_residue"][0].get("kex_global") if mc["per_residue"] else None)
     rows = [
@@ -80,7 +85,7 @@ def load_fit(path):
     ]
     rows.sort(key=lambda r: math.inf if r["chi2_glob"] is None else -r["chi2_glob"])
     return {
-        "residues_on": [r["label"] for r in mc["per_residue"]],
+        "residues_on": labels,
         "global": {
             "chi2": finite_or_none(g["chi2"], 2),
             "k": k,
@@ -128,6 +133,8 @@ def check_partition(full, groups):
     """Group logs must partition the residues of the full fit and sum to its n."""
     seen = set()
     for g in groups:
+        if not g["residues_on"]:
+            raise InputError("group log contains no residues")
         for r in g["residues_on"]:
             if r in seen:
                 raise InputError(f"residue {r} appears in more than one group log")
@@ -408,9 +415,15 @@ def _selfcheck():
         assert set(s) == {full, g1, g2, "hypotheses_total_n_60", "derived"}
         assert s["hypotheses_total_n_60"]["K0_plus_individuals_global"]["chi2"] == 200.0
         assert "duplicate input" in raises(lambda: build_state([full], [[g1, g1]]))
+        negative = group(os.path.join(d, "negative.log"), ["R1", "R2"], 60, "global", -1)
+        assert "negative jackknife" in raises(lambda: build_state([negative]))
+        duplicate = group(os.path.join(d, "duplicate.log"), ["R1", "R1"], 60)
+        assert "duplicate residue" in raises(lambda: build_state([duplicate]))
         ov = group(os.path.join(d, "ov", "fit.log"), ["R1", "R2"], 30)
         assert "more than one group" in raises(lambda: build_state([full], [ov, g1]))
         assert "missing ['R2']" in raises(lambda: build_state([full], [g1]))
+        empty = group(os.path.join(d, "empty.log"), [], 0)
+        assert "no residues" in raises(lambda: build_state([full], [g1, g2, empty]))
         n40 = group(os.path.join(d, "n40", "fit.log"), ["R2"], 40)
         assert "group n sum 70 != full n 60" in raises(lambda: build_state([full], [g1, n40]))
         bad = os.path.join(d, "bad", "fit.log")
