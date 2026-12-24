@@ -122,3 +122,11 @@ agent can pick up follow-on work (new scenarios, skill refinements).
 - Measured with direct `jev_ask` calls and unchanged questions, on two constructed states whose K2 split is worse than K1 (delta AICc +4.9 and +25.9), 10 reps each: structure K1 went from 0/20 to 20/20, mean P(K1) from 0.16 to 1.00.
 - Output is byte-identical to v0.2.2 on 18 states from real sherekhan fits (m1-m4, g2, g3; full fit alone, a half split, and last residue excluded).
 - New `jev_state:` errors with exit 2: more than one fit in a log (the first one was used silently), missing or mistyped fields and non-text logs (tracebacks before), a one-log `--groups` set, and a log named like a reserved state key. A non-positive jackknife kex no longer passes the small-SE gate.
+
+## 2026-12-24 addendum 5 - over-splitting, influential flag, duplicate input (v0.2.4)
+
+- Rule 4 of the jev questions (never split a group whose own red chi2 <= about 1.1) was missing from `derived.selected`, which took the lowest AICc. Such a hypothesis now carries `splits_good_group: true` and is not selected. The key appears only when it applies.
+- Measured with direct `jev_ask` calls and unchanged questions on one constructed state (two groups with red chi2 0.92, one of them split further with a lower total AICc), 10 reps: structure K2 went from 0/10 to 10/10, mean P(K2) from 0.01 to 0.92.
+- `jackknife.influential` uses the flag sherekhan writes instead of recomputing it, so both tools always agree. Logs without the flag keep the old rule.
+- Two `--groups` sets with the same grouping, and a second full-fit log without `--groups`, exit 2. The second log used to be ignored in the decision without a message.
+- Output is byte-identical to v0.2.3 on the 18 states from real sherekhan fits.

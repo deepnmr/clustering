@@ -4,7 +4,7 @@
 
 ## OVERVIEW
 
-Claude/Codex plugin (`clustering`, v0.2.3) that answers "how many clusters of residues share one exchange model?" for NMR global fits produced by sherekhan (`github.com/deepnmr/sherekhan`). The skill runs fits, applies AICc/chi2 decision rules, and cross-checks the result with a jev judgment model via a state JSON built by `jev_state.py`.
+Claude/Codex plugin (`clustering`, v0.2.4) that answers "how many clusters of residues share one exchange model?" for NMR global fits produced by sherekhan (`github.com/deepnmr/sherekhan`). The skill runs fits, applies AICc/chi2 decision rules, and cross-checks the result with a jev judgment model via a state JSON built by `jev_state.py`.
 
 ## STRUCTURE
 
@@ -41,14 +41,16 @@ clustering/
 ## CODE MAP
 
 `skills/clustering/scripts/jev_state.py`:
-- `DELTA_KEX_SIGMA = 2.0`: influential-residue threshold (mirrors the sk_run jackknife `*` flag).
+- `DELTA_KEX_SIGMA = 2.0`: influential-residue threshold, used only for logs without sherekhan's `influential` key.
 - `VALID_REL_SE_PCT = 5.0` / `GATE_REL_SE_PCT = 5.0`: relative-SE limits for hypothesis validity and the full-fit gate.
+- `GOOD_GROUP_RED_CHI2 = 1.1`: a shared group at or below this reduced chi2 must not be split (jev rule 4).
 - `OUTPUT_INDENT = 1`: indent passed to `json.dumps` for stdout.
 - `InputError`: bad input; the CLI prints `jev_state: <msg>` and exits 2.
 - `read_block(text, name)`: extracts a named JSON block from a sherekhan fit log (also accepts a block on the last line without newline).
 - `finite_or_none(x, nd=None)`: rounds finite numbers; returns `None` for None/nan/inf.
 - `load_fit(path)`: reads one log holding exactly one fit; unreadable or malformed content becomes `InputError`.
 - `parse_fit(path, text)`: parses the log text into per-residue and global fields; `global.kex` falls back to `model_comparison` when the jackknife is absent.
+- `is_influential(row, se)`: sherekhan's own `influential` flag, or the `delta_kex` rule for older logs.
 - `aicc(chi2, k, n)`: AICc; `None` when n-k-1 <= 0.
 - `resolve_keys(paths)`: maps each input to a unique key (basename, or normalized path when basenames collide).
 - `check_partition(full, groups)`: validates that the group fits partition the full fit's residues.
@@ -56,7 +58,8 @@ clustering/
 - `hypothesis_name(h, n_groups)`: `K{n}_global` for shared clusters only, `K{shared}_plus_individuals_global` when single-residue groups are present (matches the jev structure options).
 - `rel_se_below(entry, limit)`: true when a group is preferred global with a non-null relative SE below `limit`.
 - `unique_name(name, taken)`: suffixes `_2`, `_3`, ... for repeated hypothesis names.
-- `derive(full, hyp_groups)`: builds the `derived` block (gate, hypothesis validity, delta AICc, selected, needs_more_fits). When the gate fails, `K1_global` is selected only if a valid split was tested and none has a lower AICc.
+- `splits_good_group(name, valid_groups)`: true when a hypothesis subdivides a well-fitting group of another valid hypothesis.
+- `derive(full, hyp_groups)`: builds the `derived` block (gate, hypothesis validity, delta AICc, selected, needs_more_fits). When the gate fails, `K1_global` is selected only if a valid split was tested and none has a lower AICc. A hypothesis marked `splits_good_group` is never selected.
 - `build_state(paths, group_sets=())`: `paths[0]` is the full fit; each set in `group_sets` is one K-global hypothesis.
 - `parse_argv(args)`: splits argv into `(paths, [group_set, ...])` on every `--groups`.
 - `main(argv) -> int`: CLI dispatch; returns the exit code.
@@ -106,7 +109,7 @@ cd sherekhan/demo/multi/g2 && ../../../../venv/bin/python ../../../sk_run.py g2.
 
 - sherekhan writes `null` for nan/inf values (`_finite_json` in `sk_run.py`), so z_kex, aicc, delta_aicc, and kex can be null.
 - The jackknife block is absent when there are fewer than 2 residues or jackknife is off.
-- sherekhan never writes an `influential` key; influential residues are derived from `delta_kex` and `se` (flag if abs(delta_kex) > 2*se, se > 0).
+- sherekhan writes a boolean `influential` per jackknife residue since 1.3.0, and that flag is used as is. Older logs lack it; for those it is derived (abs(delta_kex) > 2*se, se > 0).
 - The jev step is required whenever `jev_ask` is available.
 - Claude Agent calls start in the background; the orchestrator must wait for all results.
 - `codex exec` needs `< /dev/null` or it hangs waiting on stdin.
