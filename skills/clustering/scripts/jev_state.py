@@ -14,13 +14,15 @@ import math
 import os
 import sys
 
-# Mirrors the sk_run jackknife '*' flag: |delta_kex| > DELTA_KEX_SIGMA * se.
+# For logs without sherekhan's own `influential` key: |delta_kex| > DELTA_KEX_SIGMA * se.
 DELTA_KEX_SIGMA = 2.0
 OUTPUT_INDENT = 1
 # A hypothesis is valid when every multi-residue group is global with rel SE below this.
 VALID_REL_SE_PCT = 5.0
 # The full fit passes the gate when its global jackknife rel SE is below this.
 GATE_REL_SE_PCT = 5.0
+# A group at or below this reduced chi2 already fits; splitting it is overfitting.
+GOOD_GROUP_RED_CHI2 = 1.1
 
 
 class InputError(ValueError):
@@ -115,12 +117,19 @@ def parse_fit(path, text):
             "influential": [
                 r["label"]
                 for r in jk.get("per_residue", [])
-                if se and se > 0 and r.get("delta_kex") is not None
-                and abs(r["delta_kex"]) > DELTA_KEX_SIGMA * se
+                if is_influential(r, se)
             ],
         },
         "per_residue": rows,
     }
+
+
+def is_influential(row, se):
+    """sherekhan's own flag when the log has it; older logs only carry delta_kex."""
+    if "influential" in row:
+        return row["influential"]
+    delta = row.get("delta_kex")
+    return bool(se) and delta is not None and abs(delta) > DELTA_KEX_SIGMA * se
 
 
 def aicc(chi2, k, n):
@@ -200,6 +209,21 @@ def unique_name(name, taken):
     return out
 
 
+def splits_good_group(name, valid_groups):
+    """True when hypothesis `name` subdivides a shared group of another valid
+    hypothesis that already fits within noise."""
+    parts = [set(g["residues_on"]) for g in valid_groups[name]]
+    for other, groups in valid_groups.items():
+        for g in groups:
+            red, whole = g["global"]["red_chi2"], set(g["residues_on"])
+            if other == name or red is None or red > GOOD_GROUP_RED_CHI2:
+                continue
+            inside = [p for p in parts if p < whole]
+            if inside and set.union(*inside) == whole:
+                return True
+    return False
+
+
 def derive(full, hyp_groups):
     """Decision facts for jev. `full` is the full-fit entry; `hyp_groups` maps each
     hypothesis key to its group entries."""
@@ -221,13 +245,17 @@ def derive(full, hyp_groups):
         )
         delta = None if aic is None or k1 is None else round(aic - k1, 1)
         hyps[name] = {"valid": valid, "aicc": aic, "delta_aicc_vs_K1": delta}
+    valid_groups = {name: gs for name, gs in hyp_groups.items() if hyps[name]["valid"]}
+    for name in valid_groups:
+        if splits_good_group(name, valid_groups):
+            hyps[name]["splits_good_group"] = True
     if gate["red_chi2_le_1"] or gate["global_preferred_small_se"]:
         selected = "K1_global"
     else:
         ranked = [
             (v["aicc"], name)
             for name, v in hyps.items()
-            if v["valid"] and v["aicc"] is not None
+            if v["valid"] and v["aicc"] is not None and "splits_good_group" not in v
         ]
         # K1 failed the gate, so it can only win against a valid split.
         split_tested = any(name != "K1_global" for _, name in ranked)
@@ -263,11 +291,16 @@ def build_state(paths, group_sets=()):
         "individual": {"aicc": full["individual"]["aicc"]},
     }
     hyp_groups = {}
+    partitions = set()
     for s in sets:
         gs = [state[key[os.path.normpath(f)]] for f in s]
         check_partition(full, gs)
         if len(gs) == 1:
             raise InputError("--groups needs at least two logs: one group is the full fit")
+        partition = frozenset(frozenset(g["residues_on"]) for g in gs)
+        if partition in partitions:
+            raise InputError("two --groups sets describe the same grouping")
+        partitions.add(partition)
         h = hypothesis_entry(gs, n)
         name = unique_name(hypothesis_name(h, len(gs)), hyp)
         hyp[name] = h
@@ -403,6 +436,8 @@ def _selfcheck():
         i = build_state([i_path])["fit-infl.log"]["jackknife"]["influential"]
         f = build_state([f_path])["fit-flat.log"]["jackknife"]["influential"]
     assert i == ["R1", "R2"] and f == []
+    assert is_influential({"delta_kex": 1.0, "influential": True}, 40.0)
+    assert not is_influential({"delta_kex": 100.0, "influential": False}, 40.0)
     def kex_of(m, jk_):
         with tempfile.TemporaryDirectory() as d:
             p_ = write_log(os.path.join(d, "fit-kx.log"), m, jk_)
@@ -522,17 +557,43 @@ def _selfcheck():
 
         g1 = group(at("g1"), ["R1"], 30)
         g2 = group(at("g2"), ["R2"], 30)
-        g3 = group(at("g3"), ["R2"], 30)
-        code, out, _ = run_main([plain, "--groups", g1, g2, "--groups", g1, g3])
+        plain3 = write_log(at("plain3"), dict(mc3))
+        r1, r2, r3 = (group(at(f"one{i}"), [f"R{i}"], 20) for i in (1, 2, 3))
+        r12 = group(at("r12"), ["R1", "R2"], 40, "global", 4.0)
+        r23 = group(at("r23"), ["R2", "R3"], 40, "global", 4.0)
+        code, out, _ = run_main([plain3, "--groups", r12, r3, "--groups", r1, r23])
         assert code == 0
         st = json.loads(out)
         assert list(st["hypotheses_total_n_60"]) == [
-            "K1_global", "individual", "K0_plus_individuals_global", "K0_plus_individuals_global_2",
+            "K1_global", "individual", "K1_plus_individuals_global", "K1_plus_individuals_global_2",
         ]
         assert list(st)[-1] == "derived"
         code, _, err = run_main([plain, "--groups", g1, g1])
         assert code == 2 and err.startswith("jev_state: duplicate input")
+
+        def fitted(name, labels, n, k, chi2):
+            m = {"global": {"chi2": chi2, "k": k, "n": n, "aicc": aicc(chi2, k, n)},
+                 "individual": {"chi2": chi2, "k": k, "aicc": aicc(chi2, k, n)},
+                 "preferred": "global",
+                 "per_residue": [dict(rp, label=L) for L in labels]}
+            return write_log(at(name), m, {"kex_full": 800.0, "se": 4.0, "per_residue": []})
+
+        six = fitted("six", "ABCDEF", 120, 20, 400.0)
+        abc, d_f = fitted("abc", "ABC", 60, 11, 45.0), fitted("d_f", "DEF", 60, 11, 45.0)
+        de, f_ = fitted("de", "DE", 40, 8, 20.0), fitted("f_", "F", 20, 4, 8.0)
+        with open(six) as fh:
+            wide_se = fh.read().replace('"se": 4.0', '"se": 200.0')
+        put(six, wide_se)  # the full fit must not pass the gate
+        coarse, fine = "K2_global", "K2_plus_individuals_global"
+        d_fine = build_state([six], [[abc, d_f], [abc, de, f_]])["derived"]
+        assert d_fine["hypotheses"][fine]["aicc"] < d_fine["hypotheses"][coarse]["aicc"]
+        assert d_fine["hypotheses"][fine]["splits_good_group"] and d_fine["selected"] == coarse
+        d_f_bad = fitted("d_f_bad", "DEF", 60, 11, 90.0)  # red chi2 1.84: may be split
+        d_open = build_state([six], [[abc, d_f_bad], [abc, de, f_]])["derived"]
+        assert "splits_good_group" not in d_open["hypotheses"][fine] and d_open["selected"] == fine
         for args, msg in (
+            ([plain3, "--groups", r12, r3, "--groups", r3, r12], "same grouping"),
+            ([plain3, r12, r3], "only one full-fit log"),
             (["--groups", g1], "full-fit log required"),
             ([plain, "--groups"], "--groups needs at least one log"),
             ([plain, "--groups", g1, "--groups"], "--groups needs at least one log"),
@@ -551,6 +612,8 @@ def parse_argv(args):
     paths = args[:first]
     if not paths:
         raise InputError("full-fit log required before --groups")
+    if len(paths) > 1:
+        raise InputError("only one full-fit log is allowed; pass group logs after --groups")
     sets = []
     i = first
     while i < len(args):
